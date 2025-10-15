@@ -14,6 +14,7 @@ import ActivityPage from './pages/messages/ActivityPage';
 import RequestsPage from './pages/messages/RequestsPage';
 import SettingsPage from './pages/SettingsPage';
 import AudioDetailPage from './pages/AudioDetailPage';
+import HashtagPage from './pages/HashtagPage';
 import SearchPage from './pages/SearchPage';
 import ContentCreationPage from './pages/ContentCreationPage';
 import ContentPublishPage from './pages/ContentPublishPage';
