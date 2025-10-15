@@ -7020,6 +7020,229 @@ async def get_posts_using_audio(
         logger.error(f"Error getting posts using audio {audio_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error getting posts: {str(e)}")
 
+# =============  HASHTAG ENDPOINTS =============
+
+@api_router.get("/hashtag/{hashtag}/posts")
+async def get_posts_by_hashtag(
+    hashtag: str,
+    limit: int = 50,
+    offset: int = 0,
+    current_user: UserResponse = Depends(get_current_user)
+):
+    """Obtener todos los posts que contienen un hashtag específico"""
+    try:
+        # Normalizar el hashtag (agregar # si no lo tiene)
+        normalized_hashtag = hashtag if hashtag.startswith("#") else f"#{hashtag}"
+        logger.info(f"#️⃣ Buscando posts para hashtag: {normalized_hashtag}")
+        
+        # Buscar posts que contengan el hashtag en el contenido
+        posts_cursor = db.polls.find({
+            "$or": [
+                {"content": {"$regex": normalized_hashtag, "$options": "i"}},
+                {"hashtags": {"$regex": normalized_hashtag, "$options": "i"}}
+            ]
+        }).sort("created_at", -1)
+        
+        all_polls = await posts_cursor.to_list(1000)
+        total = len(all_polls)
+        
+        # Aplicar paginación
+        polls = all_polls[offset:offset + limit]
+        
+        logger.info(f"📊 Total posts encontrados: {total}, mostrando: {len(polls)}")
+        
+        if not polls:
+            logger.info(f"⚠️ No se encontraron posts con el hashtag: {normalized_hashtag}")
+            return {
+                "success": True,
+                "hashtag": normalized_hashtag,
+                "posts": [],
+                "total": 0,
+                "limit": limit,
+                "offset": offset,
+                "has_more": False,
+                "message": "No posts found with this hashtag"
+            }
+        
+        # Obtener información de autores
+        author_ids = list(set([poll.get("author_id") for poll in polls if poll.get("author_id")]))
+        logger.info(f"👤 Buscando información de {len(author_ids)} autores")
+        
+        authors = []
+        if author_ids:
+            try:
+                authors = await db.users.find({"id": {"$in": author_ids}}).to_list(len(author_ids))
+                logger.info(f"✅ Información de autores obtenida: {len(authors)}")
+            except Exception as e:
+                logger.error(f"❌ Error obteniendo autores: {str(e)}")
+                authors = []
+        
+        authors_dict = {}
+        for author in authors:
+            try:
+                authors_dict[author["id"]] = UserResponse(**author)
+            except Exception as e:
+                logger.error(f"❌ Error procesando autor {author.get('id', 'unknown')}: {str(e)}")
+                authors_dict[author["id"]] = UserResponse(
+                    id=author.get("id", "unknown"),
+                    username=author.get("username", "usuario_desconocido"),
+                    email=author.get("email", ""),
+                    display_name=author.get("display_name", author.get("username", "Usuario Desconocido")),
+                    avatar_url=author.get("avatar_url"),
+                    bio=author.get("bio", ""),
+                    is_public=author.get("is_public", True),
+                    allow_messages=author.get("allow_messages", True),
+                    created_at=author.get("created_at", datetime.utcnow().isoformat())
+                )
+        
+        # Get user votes and likes for current user
+        poll_ids = [poll["id"] for poll in polls]
+        
+        # Query user votes for all posts
+        user_votes_cursor = db.votes.find({
+            "poll_id": {"$in": poll_ids},
+            "user_id": current_user.id
+        })
+        user_votes = await user_votes_cursor.to_list(len(poll_ids))
+        user_votes_dict = {vote["poll_id"]: vote["option_id"] for vote in user_votes}
+        logger.info(f"🗳️ Usuario {current_user.id} tiene votos en {len(user_votes_dict)} posts")
+        
+        # Query user likes for all posts  
+        user_likes_cursor = db.poll_likes.find({
+            "poll_id": {"$in": poll_ids},
+            "user_id": current_user.id
+        })
+        user_likes = await user_likes_cursor.to_list(len(poll_ids))
+        liked_poll_ids = set(like["poll_id"] for like in user_likes)
+        logger.info(f"❤️ Usuario {current_user.id} tiene likes en {len(liked_poll_ids)} posts")
+        
+        # Construir respuesta de polls
+        poll_responses = []
+        logger.info(f"🏗️ Construyendo respuesta para {len(polls)} posts")
+        
+        for i, poll_data in enumerate(polls):
+            try:
+                # Obtener autor del post
+                author = authors_dict.get(poll_data.get("author_id"))
+                if not author:
+                    logger.warning(f"⚠️ Autor no encontrado para post {poll_data.get('id')}")
+                
+                # Procesar opciones
+                options = []
+                if poll_data.get("options"):
+                    for option in poll_data["options"]:
+                        option_user = authors_dict.get(option.get("user_id"))
+                        
+                        media_url = option.get("media_url")
+                        thumbnail_url = option.get("thumbnail_url")
+                        
+                        if media_url and not thumbnail_url and option.get("media_type") == "video":
+                            thumbnail_url = await get_thumbnail_for_media_url(media_url)
+                        
+                        option_dict = {
+                            "id": option.get("id", str(uuid.uuid4())),
+                            "text": option.get("text", ""),
+                            "votes": option.get("votes", 0),
+                            "user": option_user.dict() if option_user else None,
+                            "mentioned_users": option.get("mentioned_users", []),
+                            "media": {
+                                "type": option.get("media_type"),
+                                "url": media_url,
+                                "thumbnail": thumbnail_url or media_url
+                            } if media_url else None
+                        }
+                        options.append(option_dict)
+                
+                # Get music info if available
+                music_info = None
+                if poll_data.get("music_id"):
+                    try:
+                        music_info = await get_music_info(poll_data.get("music_id"))
+                    except Exception as music_error:
+                        logger.error(f"❌ Error obteniendo info de música: {str(music_error)}")
+                
+                # Calcular time_ago
+                created_at_dt = poll_data.get("created_at")
+                if isinstance(created_at_dt, str):
+                    try:
+                        created_at_dt = datetime.fromisoformat(created_at_dt.replace('Z', '+00:00'))
+                    except:
+                        created_at_dt = datetime.utcnow()
+                elif not isinstance(created_at_dt, datetime):
+                    created_at_dt = datetime.utcnow()
+                
+                time_diff = datetime.utcnow() - created_at_dt
+                if time_diff.days > 0:
+                    time_ago = f"{time_diff.days}d"
+                elif time_diff.seconds >= 3600:
+                    time_ago = f"{time_diff.seconds // 3600}h"
+                elif time_diff.seconds >= 60:
+                    time_ago = f"{time_diff.seconds // 60}m"
+                else:
+                    time_ago = "ahora"
+                
+                # Get comments count
+                comments_count = await db.comments.count_documents({"poll_id": poll_data["id"]})
+                
+                # Get user vote for this specific poll
+                user_vote = user_votes_dict.get(poll_data["id"])
+                user_liked = poll_data["id"] in liked_poll_ids
+                
+                poll_response = PollResponse(
+                    id=poll_data["id"],
+                    title=poll_data.get("title", ""),
+                    content=poll_data.get("content", ""),
+                    options=options,
+                    created_at=poll_data.get("created_at", ""),
+                    expires_at=poll_data.get("expires_at"),
+                    author=author,
+                    author_id=poll_data.get("author_id", ""),
+                    category=poll_data.get("category", "general"),
+                    tags=poll_data.get("tags", []),
+                    layout=poll_data.get("layout", "default"),
+                    total_votes=sum(opt.get("votes", 0) for opt in poll_data.get("options", [])),
+                    time_ago=time_ago,
+                    user_vote=user_vote,
+                    user_liked=user_liked,
+                    likes_count=poll_data.get("likes_count", 0),
+                    shares_count=poll_data.get("shares_count", 0),
+                    comments_count=comments_count,
+                    music=music_info,
+                    music_id=poll_data.get("music_id"),
+                    privacy=poll_data.get("privacy", "public"),
+                    allow_comments=poll_data.get("allow_comments", True),
+                    allow_duet=poll_data.get("allow_duet", True),
+                    allow_stitch=poll_data.get("allow_stitch", True)
+                )
+                
+                poll_dict = poll_response.dict()
+                poll_dict["user"] = author.dict() if author else None
+                poll_dict["authorUser"] = author.dict() if author else None
+                poll_responses.append(poll_dict)
+                
+            except Exception as poll_error:
+                logger.error(f"❌ Error procesando post {i+1}: {str(poll_error)}")
+                continue
+        
+        logger.info(f"🎉 Respuesta construida: {len(poll_responses)} posts de {total} total")
+        
+        return {
+            "success": True,
+            "hashtag": normalized_hashtag,
+            "posts": poll_responses,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": offset + limit < total,
+            "message": f"Found {len(poll_responses)} posts with hashtag {normalized_hashtag}"
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting posts by hashtag {hashtag}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error getting posts: {str(e)}")
+
 # =============  ENHANCED MUSIC LIBRARY WITH USER AUDIO =============
 
 @api_router.get("/music/combined-library")
