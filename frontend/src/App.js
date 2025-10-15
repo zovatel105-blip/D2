@@ -141,6 +141,7 @@ function AppContent() {
             <Route path="/notifications" element={<NotificationsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/audio/:audioId" element={<AudioDetailPage />} />
+            <Route path="/hashtag/:hashtag" element={<HashtagPage />} />
             <Route path="/search" element={<SearchPage />} />
             <Route path="/content-creation" element={<ContentCreationPage />} />
             <Route path="/create" element={<ContentCreationPage />} />
