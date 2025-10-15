@@ -594,8 +594,9 @@ const PollCard = ({ poll, onVote, onLike, onShare, onComment, onSave, fullScreen
                       className="inline-block px-2 py-1 bg-blue-100 hover:bg-blue-200 text-blue-800 text-xs font-medium rounded-full cursor-pointer transition-colors"
                       onClick={(e) => {
                         e.stopPropagation();
-                        // Navigate to hashtag search
-                        navigate(`/search?q=${encodeURIComponent(tag)}&filter=hashtags`);
+                        // Navigate to hashtag page
+                        const hashtagWithoutHash = tag.startsWith('#') ? tag.substring(1) : tag;
+                        navigate(`/hashtag/${encodeURIComponent(hashtagWithoutHash)}`);
                       }}
                     >
                       {tag}
