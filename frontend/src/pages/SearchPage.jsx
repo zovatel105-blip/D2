@@ -469,7 +469,8 @@ const SearchPage = () => {
     } else if (result.type === 'user') {
       navigate(`/profile/${result.username}`);
     } else if (result.type === 'hashtag') {
-      navigate(`/search?q=${encodeURIComponent(result.hashtag)}&filter=hashtags`);
+      const hashtagWithoutHash = result.hashtag.startsWith('#') ? result.hashtag.substring(1) : result.hashtag;
+      navigate(`/hashtag/${encodeURIComponent(hashtagWithoutHash)}`);
     } else if (result.type === 'sound') {
       navigate(`/audio/${result.id}`);
     }
